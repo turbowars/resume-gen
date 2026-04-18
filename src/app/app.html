@@ -1,0 +1,296 @@
+<main class="page">
+  <header class="hero">
+    <h1>Dheeraj's ATS Resume Generator</h1>
+    <p>JD-driven. Auto-picks IC vs EM profile, headline, summary, skills, and bullets.</p>
+  </header>
+
+  <section class="card">
+    <div class="actions-inline">
+      <button type="button" class="link" (click)="loadSample('ic')">Sample: Staff Product @ Vercel</button>
+      <button type="button" class="link" (click)="loadSample('em')">Sample: FE EM @ Linear</button>
+      <button type="button" class="link" (click)="clear()">Clear</button>
+      <button type="button" class="link" (click)="toggleSettings()">
+        {{ settingsOpen() ? 'Hide' : 'Show' }} LLM settings
+        @if (apiKeyConfigured()) { <span class="dot on"></span> } @else { <span class="dot off"></span> }
+      </button>
+    </div>
+
+    @if (settingsOpen()) {
+      <fieldset class="settings">
+        <legend>LLM Verifier</legend>
+        <div class="full">
+          <span class="field-label">API key source</span>
+          @if (apiKeyConfigured()) {
+            <div class="key-status ok">
+              <span class="dot on"></span>
+              Loaded from <code>.env</code> at build time
+            </div>
+          } @else {
+            <div class="key-status missing">
+              <span class="dot off"></span>
+              Missing. Add <code>ANTHROPIC_API_KEY=sk-ant-...</code> to
+              <code>.env</code> at project root, then restart <code>yarn start</code>.
+              See <code>.env.example</code> for the template.
+            </div>
+          }
+        </div>
+        <label>
+          <span>Model</span>
+          <select [ngModel]="model()" (ngModelChange)="saveModel($event)">
+            <option value="claude-sonnet-4-6">Sonnet 4.6 (balanced)</option>
+            <option value="claude-opus-4-7">Opus 4.7 (highest quality)</option>
+            <option value="claude-haiku-4-5-20251001">Haiku 4.5 (fastest)</option>
+          </select>
+        </label>
+        <p class="muted small full">
+          Key is baked into the local dev bundle via <code>scripts/generate-env.js</code>.
+          Fine for localhost. Do not deploy this build with a live key; put a NestJS proxy in front for production.
+        </p>
+      </fieldset>
+    }
+
+    <fieldset>
+      <legend>Target Role</legend>
+      <label>
+        <span>JD Target Title (exact string)</span>
+        <input
+          type="text"
+          [ngModel]="targetTitle()"
+          (ngModelChange)="targetTitle.set($event)"
+          placeholder="e.g. Staff Product Engineer"
+        />
+      </label>
+      <label>
+        <span>Company</span>
+        <input
+          type="text"
+          [ngModel]="company()"
+          (ngModelChange)="company.set($event)"
+          placeholder="e.g. Vercel"
+        />
+      </label>
+      <label class="full">
+        <span>Paste the JD</span>
+        <textarea
+          rows="10"
+          [ngModel]="jdText()"
+          (ngModelChange)="jdText.set($event)"
+          placeholder="Paste the job description. Responsibilities and tools get pulled into bullet selection + keyword match."
+        ></textarea>
+      </label>
+    </fieldset>
+
+    <div class="actions">
+      <button type="button" (click)="preview()" [disabled]="generating()">Preview Tailoring</button>
+      <button
+        type="button"
+        (click)="verify()"
+        [disabled]="verifying() || !resume()"
+        title="Run LLM QA against the locked candidate record, the JD, and ATS rules"
+      >
+        {{ verifying() ? 'Verifying...' : 'Verify with LLM' }}
+      </button>
+      <button type="button" class="primary" (click)="generate()" [disabled]="generating()">
+        Generate .docx
+      </button>
+    </div>
+
+    @if (status()) {
+      <p class="status">{{ status() }}</p>
+    }
+    @if (verifyError()) {
+      <p class="status error">{{ verifyError() }}</p>
+    }
+  </section>
+
+  @if (resume(); as r) {
+    <section class="card">
+      <h2>Tailoring Report</h2>
+      <dl class="report">
+        <dt>Profile</dt>
+        <dd>
+          <span class="pill" [class.ic]="r.track === 'IC'" [class.em]="r.track === 'EM'">{{ r.track }}</span>
+          <span class="muted">subtrack: {{ r.subtrack }}</span>
+        </dd>
+        <dt>Headline</dt>
+        <dd class="mono">{{ r.headline[0] }} &nbsp;|&nbsp; {{ r.headline[1] }} &nbsp;|&nbsp; {{ r.headline[2] }}</dd>
+        <dt>Summary opener</dt>
+        <dd>{{ r.summaryNounPhrase }} with {{ r.profile.years }}+ years...</dd>
+        <dt>Experience</dt>
+        <dd><span class="pill locked">LOCKED</span> <span class="muted">companies, titles, dates, metrics preserved verbatim</span></dd>
+        <dt>Keyword Match</dt>
+        <dd>
+          <strong>{{ r.keywordMatch.hit }} / {{ r.keywordMatch.total }}</strong>
+          <span class="muted"> top JD keywords</span>
+          @if (r.keywordMatch.misses.length) {
+            <div class="chips misses">
+              @for (m of r.keywordMatch.misses; track m) {
+                <span class="chip miss">{{ m }}</span>
+              }
+            </div>
+          }
+        </dd>
+        <dt>Full Stack reweighting</dt>
+        <dd>{{ r.fullStackReweighted ? 'Applied (backend categories elevated)' : 'Not applied' }}</dd>
+      </dl>
+
+      @if (priorityRows().length) {
+        <h3>Priorities Addressed</h3>
+        <ul class="priorities">
+          @for (row of priorityRows(); track row.label) {
+            <li>
+              <strong>{{ row.label }}:</strong> {{ row.text }}
+              <div class="muted">→ {{ row.coveredBy }}</div>
+            </li>
+          }
+        </ul>
+      }
+
+      @if (r.missingSignals.length) {
+        <h3>Missing Signals</h3>
+        <ul class="missing">
+          @for (m of r.missingSignals; track m) {
+            <li>{{ m }}</li>
+          }
+        </ul>
+        <p class="muted small">Flag for manual review. Do not fabricate experience.</p>
+      }
+
+      @if (report(); as rep) {
+        <h3>LLM Verification</h3>
+        <div class="verify">
+          <div class="score">
+            <div class="score-num" [class.good]="rep.overallScore >= 80" [class.mid]="rep.overallScore >= 60 && rep.overallScore < 80" [class.bad]="rep.overallScore < 60">
+              {{ rep.overallScore }}
+            </div>
+            <div class="score-label">overall fit</div>
+          </div>
+          <p class="verify-summary">{{ rep.summary }}</p>
+        </div>
+
+        @if (rep.fabrications.length) {
+          <h4 class="verify-h">Fabrications <span class="muted small">(unsupported by locked record)</span></h4>
+          <ul class="findings">
+            @for (f of rep.fabrications; track f.note) {
+              <li>
+                <span class="sev sev-{{ f.severity }}">{{ f.severity }}</span>
+                {{ f.note }}
+                @if (f.location) { <span class="muted small">({{ f.location }})</span> }
+              </li>
+            }
+          </ul>
+        }
+
+        @if (rep.jdMisalignment.length) {
+          <h4 class="verify-h">JD Misalignment</h4>
+          <ul class="findings">
+            @for (f of rep.jdMisalignment; track f.note) {
+              <li>
+                <span class="sev sev-{{ f.severity }}">{{ f.severity }}</span>
+                {{ f.note }}
+                @if (f.location) { <span class="muted small">({{ f.location }})</span> }
+              </li>
+            }
+          </ul>
+        }
+
+        @if (rep.atsIssues.length) {
+          <h4 class="verify-h">ATS Issues</h4>
+          <ul class="findings">
+            @for (f of rep.atsIssues; track f.note) {
+              <li>
+                <span class="sev sev-{{ f.severity }}">{{ f.severity }}</span>
+                {{ f.note }}
+                @if (f.location) { <span class="muted small">({{ f.location }})</span> }
+              </li>
+            }
+          </ul>
+        }
+
+        @if (rep.topFixes.length) {
+          <h4 class="verify-h">Top Fixes</h4>
+          <ol class="fixes">
+            @for (f of rep.topFixes; track f) {
+              <li>{{ f }}</li>
+            }
+          </ol>
+        }
+
+        @if (rep.raw) {
+          <details>
+            <summary class="muted small">Raw LLM output (JSON parse failed)</summary>
+            <pre class="raw">{{ rep.raw }}</pre>
+          </details>
+        }
+      }
+
+      <h3>Preview</h3>
+      <div class="preview">
+        <p class="center"><strong>{{ r.profile.name }}</strong></p>
+        <p class="center small">
+          {{ r.profile.contact.location }} | {{ r.profile.contact.phone }} | {{ r.profile.contact.email }}
+        </p>
+        <p class="center small">{{ r.profile.contact.links.join(' | ') }}</p>
+        <p class="center"><strong>{{ r.headline.join('  |  ') }}</strong></p>
+        <h4>Professional Summary</h4>
+        <p>{{ r.summary }}</p>
+        <h4>Core Technical Skills</h4>
+        @for (cat of r.skills; track cat.name) {
+          <p class="skill-line"><strong>{{ cat.name }}:</strong> {{ cat.items.join(', ') }}</p>
+        }
+        <h4>Professional Experience</h4>
+        @for (role of r.roles; track role.company) {
+          @if (role.bullets.length || role.title) {
+            <div class="role">
+              <p class="role-line">
+                <strong>{{ role.title }}</strong>
+                <span class="muted">{{ role.dates }}</span>
+              </p>
+              <p class="role-sub"><em>{{ role.company }}</em> <span class="muted">{{ role.location }}</span></p>
+              @if (role.lead) {
+                <p class="role-lead">{{ role.lead }}</p>
+              }
+              <ul>
+                @for (b of role.bullets; track b.text) {
+                  <li>{{ b.text }}</li>
+                }
+              </ul>
+              @if (role.stack) {
+                <p class="role-stack"><em><strong>Stack:</strong> {{ role.stack }}</em></p>
+              }
+            </div>
+          }
+        }
+        @if (r.profile.selectedProjects?.length) {
+          <h4>Selected Projects</h4>
+          <ul>
+            @for (p of r.profile.selectedProjects; track p) {
+              <li>{{ p }}</li>
+            }
+          </ul>
+        }
+        @if (r.profile.education.length) {
+          <h4>Education &amp; Certifications</h4>
+          @for (e of r.profile.education; track e) {
+            <p>{{ e }}</p>
+          }
+        }
+      </div>
+    </section>
+
+    <section class="card submission">
+      <h2>Before submitting</h2>
+      <ul>
+        <li>Apply within 48h of posting (recruiter queues work newest-first).</li>
+        <li>Check parsed-resume preview in Greenhouse or Workday. Fix if parsed wrong.</li>
+        <li>Find the hiring manager on LinkedIn and DM same day referencing the role.</li>
+        <li>Check for referral options before submitting cold.</li>
+        <li>
+          Use
+          <code>{{ r.profile.contact.email }}</code>
+          (same as LinkedIn) for ATS-LinkedIn enrichment.
+        </li>
+      </ul>
+    </section>
+  }
+</main>
